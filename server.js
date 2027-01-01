@@ -1,5 +1,5 @@
 /* ============================================================
-   Doflow novels backend  -  server.js  (Render)
+   Doflow novels backend  -  server.js  (Render)  -  final
    Node 18+   |   npm i express cors firebase-admin
    ============================================================ */
 'use strict';
@@ -651,6 +651,15 @@ app.post('/api/beta/hire', api, limit('hire', 20, 600000), h(async (req, res) =>
   res.json(out);
 }));
 
+/* beta readers may read the chapters they were hired for, and only while the job is open */
+const accessId = (uid, bookId, n) => uid + '_' + bookId + '_' + n;
+function grantAccess(t, jobRef, job) {
+  (job.chapters || []).forEach(c => t.set(ref('betaAccess', accessId(job.readerUid, job.bookId, c.n)), { uid: job.readerUid, bookId: job.bookId, n: c.n, jobId: jobRef.id, at: now() }));
+}
+function revokeAccess(t, job) {
+  (job.chapters || []).forEach(c => t.delete(ref('betaAccess', accessId(job.readerUid, job.bookId, c.n))));
+}
+
 app.post('/api/beta/accept', api, h(async (req, res) => {
   const id = (req.body || {}).jobId;
   await jobTx(id, async (t, jr, job) => {
@@ -658,6 +667,7 @@ app.post('/api/beta/accept', api, h(async (req, res) => {
     if (job.status !== 'offered') throw fail(400, 'This offer is no longer open.');
     if (num(job.deadline) < Date.now()) throw fail(400, 'The deadline has already passed.');
     payReader(t, jr, job, Math.floor(num((job.escrow || {}).total) / 2), 'Beta payment, first half');
+    grantAccess(t, jr, job);
     t.update(jr, { status: 'active', acceptedAt: now() });
   });
   res.json({ ok: true });
@@ -681,6 +691,7 @@ async function endJob(req, res, reason) {
     if (reason === 'missed_deadline' && !(job.status === 'active' && num(job.deadline) < Date.now())) throw fail(400, 'The deadline has not passed yet.');
     const u = await t.get(ref('users', job.authorUid));
     refundAuthor(t, jr, job, num((u.data() || {}).codoBalance), 'Beta fee refunded');
+    revokeAccess(t, job);
     t.update(jr, { status: 'cancelled', endReason: reason });
   });
   res.json({ ok: true });
@@ -693,6 +704,7 @@ app.post('/api/beta/approve', api, h(async (req, res) => {
     if (job.authorUid !== req.uid) throw fail(403, 'Not your job.');
     if (job.status !== 'submitted') throw fail(400, 'There is nothing to approve yet.');
     payReader(t, jr, job, left(job), 'Beta payment, final');
+    revokeAccess(t, job);
     t.update(jr, { status: 'completed', completedAt: now() });
   });
   res.json({ ok: true });
